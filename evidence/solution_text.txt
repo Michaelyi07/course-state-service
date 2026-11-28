@@ -1,0 +1,23 @@
+Solution — College course state machine and publish approval (CourseStateService)
+
+Public repo (anonymously retrievable, contains every file named below):
+https://github.com/Michaelyi07/{repo}
+Commit: @HEAD7@ (pushed @TODAY@; full SHA @HEAD@).
+
+## Deliverables (all in the repo)
+
+(TODO 逐件列出，正文点名的每个文件必须 git ls-files 可查)
+
+## Acceptance criteria — how each is met and verified
+
+(TODO AC 逐条：原文逐字引用 → 实现物+测试 id+真实输出。数字由 pytest 输出复制，禁手写)
+
+## Verification record (real commands, raw outputs)
+
+```
+$ (TODO)
+```
+
+## Scope and boundaries
+
+(TODO 报价/排除项/revision 逐字对齐 scope.json)

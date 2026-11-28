@@ -1,0 +1,7 @@
+evidence/submit_1884.py
+evidence/precheck_result_*.json
+__pycache__/
+*.pyc
+.pytest_cache/
+*.log
+.venv/
