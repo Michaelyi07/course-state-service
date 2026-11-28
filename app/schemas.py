@@ -10,6 +10,16 @@ class TransitionRequest(BaseModel):
     confirm: bool | None = Field(None, description="存在报名中课期时下架必须传 true")
 
 
+class ContentUpdateRequest(BaseModel):
+    """published 状态下仅 sort_weight（与课期）可改；其余字段需先下架再修改。"""
+
+    title: str | None = Field(None, max_length=200)
+    category: str | None = Field(None, max_length=50)
+    introduction: str | None = None
+    sort_weight: int | None = None
+    lecturer_names: list[str] | None = None
+
+
 class TransitionResponse(BaseModel):
     course_id: str
     action: str

@@ -7,12 +7,12 @@ S2-IAM 接口桩：actor 身份经 X-Actor-Id / X-Actor-Role 请求头传入（�
 
 import uuid
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import database_url
-from app.schemas import TransitionRequest, TransitionResponse
+from app.schemas import ContentUpdateRequest, TransitionRequest, TransitionResponse
 from app.services.course_state_service import (
     Actor,
     AuthorApprovalError,
@@ -67,20 +67,19 @@ def build_app() -> FastAPI:
     app.state.engine = ENGINE
 
     @app.post(
-        "/api/admin/academy/courses/{course_id}/transitions",
+        "/api/admin/academy/courses/{id}/transitions",
         response_model=TransitionResponse,
     )
     def transition(
-        course_id: uuid.UUID,
+        id: uuid.UUID,
         body: TransitionRequest,
-        request: Request,
         session: Session = Depends(get_session),
         actor: Actor = Depends(get_current_actor),
     ) -> TransitionResponse:
         service = CourseStateService(session)
         try:
             result = service.transition(
-                course_id, actor, body.action, reason=body.reason, confirm=body.confirm
+                id, actor, body.action, reason=body.reason, confirm=body.confirm
             )
         except InvalidTransitionError as exc:
             raise HTTPException(
@@ -120,7 +119,6 @@ def build_app() -> FastAPI:
         except CourseNotFoundError as exc:
             raise HTTPException(status_code=404, detail={"code": "COURSE_NOT_FOUND"}) from exc
 
-        request.state.last_transition = result
         return TransitionResponse(
             course_id=str(result.course_id),
             action=result.action,
@@ -128,5 +126,35 @@ def build_app() -> FastAPI:
             to_status=result.to_status,
             affected_registrations=result.affected_registrations,
         )
+
+    @app.patch("/api/admin/academy/courses/{id}/content")
+    def update_content(
+        id: uuid.UUID,
+        body: ContentUpdateRequest,
+        session: Session = Depends(get_session),
+    ) -> dict:
+        """内容编辑（published 内容锁的执行路径：published 下仅 sort_weight 可改，
+        其余字段需先下架再修改；详见 README 流转规则表）。"""
+        service = CourseStateService(session)
+        try:
+            course = service.update_content(
+                id,
+                body.model_dump(exclude_unset=True),
+            )
+        except ContentLockedError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "ACAD_COURSE_CONTENT_LOCKED", "locked_fields": exc.locked_fields},
+            ) from exc
+        except CourseNotFoundError as exc:
+            raise HTTPException(status_code=404, detail={"code": "COURSE_NOT_FOUND"}) from exc
+        return {
+            "id": str(course.id),
+            "title": course.title,
+            "category": course.category,
+            "introduction": course.introduction,
+            "sort_weight": course.sort_weight,
+            "status": course.status.value,
+        }
 
     return app

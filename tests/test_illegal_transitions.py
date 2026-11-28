@@ -29,12 +29,15 @@ def test_exhaustive_enumeration_is_24_pairs():
 @pytest.mark.parametrize(("from_status", "action"), ILLEGAL_PAIRS)
 def test_every_illegal_pair_returns_409_with_exact_code(client, db_session, from_status, action):
     """穷举：每个非法 (from_status, action) 组合都返回 409 + ACAD_COURSE_INVALID_TRANSITION。"""
-    # 直接把课程状态置为目标 from_status（绕过正常路径，聚焦流转表判定）
+    # 直接把课程状态置为目标 from_status（造数通道，聚焦流转表判定；
+    # 生产代码写 status 必须经 CourseStateService，见单写者闸测试）
     course_id = seed_course(db_session, submitted_by=manager().id)
     from app.models import Course, CourseStatus
+    from app.state_machine import status_write_context
 
     course = db_session.get(Course, course_id)
-    course.status = CourseStatus(from_status)
+    with status_write_context():
+        course.status = CourseStatus(from_status)
     db_session.commit()
 
     r = post_transition(client, course_id, manager(), action=action)

@@ -14,28 +14,26 @@
 
 ## Test run (real commands and raw output)
 
+(rootdir 行含本机文件系统路径，按订单数据保密条款隐去；其余为终端原样誊抄)
+
 ```text
 $ pytest
 platform win32 -- Python 3.13.14, pytest-9.2.0, pluggy-1.7.0
-rootdir: <repository root>
 plugins: anyio-4.16.0, platformdirs-4.14.5, asyncio-1.5.0
-collected 59 items
+collected 69 items
 
-tests\test_audit.py ...                                                  [  5%]
-tests\test_author_gate.py ....                                           [ 11%]
-tests\test_domain_event.py ..                                            [ 15%]
-tests\test_illegal_transitions.py ...........................             [ 59%]
-tests\test_legal_transitions.py ........                                 [ 72%]
-tests\test_offline_confirm.py ....                                       [ 79%]
-tests\test_published_edit_lock.py .....                                  [ 88%]
+tests\test_audit.py ...                                                  [  4%]
+tests\test_author_gate.py ....                                           [ 10%]
+tests\test_content_edit.py ..........                                    [ 24%]
+tests\test_domain_event.py ..                                            [ 27%]
+tests\test_illegal_transitions.py ..........................             [ 65%]
+tests\test_legal_transitions.py ........                                 [ 76%]
+tests\test_offline_confirm.py ....                                       [ 82%]
+tests\test_published_edit_lock.py .....                                  [ 89%]
 tests\test_submit_validation.py .......                                  [100%]
 
-============================= 59 passed in 32.81s =============================
+============================= 69 passed in 34.31s =============================
 ```
-
-(The illegal-transitions file holds 26 cases: 24 parametrized illegal pairs,
-a counting guardrail asserting the table has exactly 6 legal edges, and a
-no-audit-row assertion for failed attempts.)
 
 ## Acceptance criteria mapping (AC quoted verbatim)
 
@@ -80,14 +78,24 @@ AC-4: "Submission for review fails when there is no lecturer or course schedule,
   `affected_registrations`; with `confirm=true` → 200 and the response body
   returns the affected count (2 and 3 cases seeded); confirm=false rejected
   like the default; no enrolling registrations → no confirm needed.
-- published content lock: `tests/test_published_edit_lock.py` — published
-  blocks title/introduction/lecturers (409 `ACAD_COURSE_CONTENT_LOCKED` with
-  `locked_fields`), allows sort_weight/periods; draft/offline allow all
-  fields (先下架再修改).
+- published content lock with a real execution path:
+  `PATCH /api/admin/academy/courses/{id}/content` +
+  `tests/test_content_edit.py` — published blocks title/introduction/
+  lecturers changes (409 `ACAD_COURSE_CONTENT_LOCKED` with `locked_fields`),
+  allows sort_weight (value asserted updated in DB); draft allows all fields;
+  offline unlocks external content (先下架再修改) then re-review resubmits.
+- single writer (所有状态变化只能经 CourseStateService 完成):
+  `Course.status` is a property guarded by a context-var gate — direct writes
+  from outside the service (attribute or constructor kwarg) raise
+  `StatusWriteOutsideServiceError` (tests/test_content_edit.py); the control
+  path shows the service writing via the transitions endpoint succeeds.
 - domain event: `tests/test_domain_event.py` — one `academy.course.status_changed`
   outbox row per successful transition, payload asserted field by field
   (course_id, from/to status, action, operator id/role, reason, occurred_at);
   reject reason lands in the payload.
+- soft-delete compliance: submit-completeness counting and registration
+  counting filter `deleted_at IS NULL` (soft-deleted lecturers/periods/
+  registrations are not counted).
 
 ## Mutation self-checks (variant experiments run before submission)
 
@@ -95,6 +103,8 @@ AC-4: "Submission for review fails when there is no lecturer or course schedule,
   all green (proves the guard is what the tests assert, not coincidence).
 - Removing the offline confirm gate → 2 confirm tests fail; restored → all
   green.
+- The single-writer gate is itself tested by construction: both bypass paths
+  (attribute write and constructor kwarg) are asserted to raise.
 
 ## Known caveats (documented, not defects)
 

@@ -49,6 +49,13 @@ class PeriodStatus(str, enum.Enum):
     finished = "已结束"
 
 
+from app.state_machine import (
+    REGISTRATION_STATUS_ACTIVE,
+    StatusWriteOutsideServiceError,
+    _STATUS_WRITE_ALLOWED,
+)
+
+
 class Course(OrgMixin, TimestampMixin, Base):
     __tablename__ = "courses"
 
@@ -56,7 +63,9 @@ class Course(OrgMixin, TimestampMixin, Base):
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     category: Mapped[str] = mapped_column(String(50), nullable=False)
     introduction: Mapped[str] = mapped_column(Text, nullable=False)
-    status: Mapped[CourseStatus] = mapped_column(
+    # 状态列的写入只经 CourseStateService（单写者）：公开属性带上下文闸
+    _status: Mapped[CourseStatus] = mapped_column(
+        "status",
         Enum(CourseStatus, name="course_status", native_enum=False),
         nullable=False,
         default=CourseStatus.draft,
@@ -70,6 +79,16 @@ class Course(OrgMixin, TimestampMixin, Base):
     lecturers: Mapped[list["CourseLecturer"]] = relationship(
         back_populates="course", cascade="all, delete-orphan"
     )
+
+    @property
+    def status(self) -> CourseStatus:
+        return self._status
+
+    @status.setter
+    def status(self, value: CourseStatus) -> None:
+        if not _STATUS_WRITE_ALLOWED.get():
+            raise StatusWriteOutsideServiceError()
+        self._status = value
 
 
 class CoursePeriod(OrgMixin, TimestampMixin, Base):
@@ -147,4 +166,4 @@ class CourseRegistration(OrgMixin, TimestampMixin, Base):
         UUID(as_uuid=True), ForeignKey("course_periods.id"), nullable=False
     )
     member_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
-    status: Mapped[str] = mapped_column(String(50), nullable=False, default="已报名")
+    status: Mapped[str] = mapped_column(String(50), nullable=False, default=REGISTRATION_STATUS_ACTIVE)

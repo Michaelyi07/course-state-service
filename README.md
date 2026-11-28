@@ -11,11 +11,22 @@ SQLAlchemy 2 / Alembic / PostgreSQL 16. All data fictional; no client name.
 | # | from | action | to | 角色 | 守卫 / 条件 |
 |---|---|---|---|---|---|
 | 1 | draft | submit | pending_review | 运营专员 | 校验必填：标题、类别、简介、至少 1 名主讲、至少 1 个课期；缺失 → 422 + `missing_items` |
-| 2 | pending_review | publish | published | 运营主管 | 对外发布 L2 审批；提交人不能审批自己提交的课程 → 403 `APPROVER_IS_AUTHOR`（先于角色检查） |
+| 2 | pending_review | publish | published | 运营主管 | **对外发布 L2 审批**；提交人不能审批自己提交的课程 → 403 `APPROVER_IS_AUTHOR`（先于角色检查）；L2 工作流其余环节经 S2-IAM 对接扩展 |
 | 3 | pending_review | reject | draft | 运营主管 | 必须填写驳回原因（`reason`），否则 422 `REASON_REQUIRED` |
 | 4 | published | offline | offline | 任一运营角色 | 存在报名中课期时需传 `confirm=true`（否则 409 `CONFIRM_REQUIRED` 并附 `affected_registrations`）；确认后返回受影响报名数 |
 | 5 | offline | re-review | pending_review | 运营专员 | 重新上架需再次审批 |
 | 6 | offline | archive | archived | 任一运营角色 | 归档后只读（archived 不在任何合法流转的起点中） |
+
+内容编辑（published 内容锁的执行路径）：**PATCH /api/admin/academy/courses/{id}/content** ——
+published 状态下仅 `sort_weight`（与课期）可改；title / category / introduction /
+lecturers 任一变更 → 409 `ACAD_COURSE_CONTENT_LOCKED`（附 `locked_fields`），
+需先下架再修改。draft/offline 状态全字段可改。
+
+单写者（订单范围句：所有状态变化只能经 CourseStateService 完成）为代码级机制：
+`Course.status` 公开属性的写入口受上下文闸保护，任何绕过服务的直接写入
+（含 ORM 构造参数）立即抛 `StatusWriteOutsideServiceError`——由
+`tests/test_content_edit.py` 锁定；生产代码中唯一合法的写方是
+`CourseStateService.transition()`。
 
 任何不在表内的 (from_status, action) 组合（含未知 action）→ **409 + `ACAD_COURSE_INVALID_TRANSITION`**。
 运行时与穷举测试读同一张流转表（`app/state_machine.py`），新增合法边必有测试。
@@ -30,11 +41,11 @@ SQLAlchemy 2 / Alembic / PostgreSQL 16. All data fictional; no client name.
 |---|---|
 | `app/state_machine.py` | Transition table (single source of truth) + role/status/action constants |
 | `app/services/course_state_service.py` | `CourseStateService` (single writer), guards, audit write, domain-event outbox |
-| `app/main.py` | FastAPI app factory `build_app()` + transitions endpoint + error mapping |
+| `app/main.py` | FastAPI app factory `build_app()` + transitions/content endpoints + error mapping |
 | `app/models.py` | Unified-convention tables (UUID id, org_id, site_id, created_at/by, updated_at, deleted_at) |
 | `app/schemas.py` | Request/response contracts |
 | `migrations/` | Alembic environment + initial schema revision (no create_all anywhere) |
-| `tests/` | 59 pytest cases on a real PostgreSQL 16 database |
+| `tests/` | 69 pytest cases on a real PostgreSQL 16 database |
 
 ## Run and test
 
@@ -45,13 +56,13 @@ environment), e.g. `postgresql+psycopg://postgres@<host>:<port>/<database>`.
 ```bash
 pip install -r requirements.txt
 export DATABASE_URL=postgresql+psycopg://postgres@<host>:<port>/acad_1884_test
-pytest          # recreates the test database and runs Alembic migrations, then 59 tests
+pytest          # recreates the test database and runs Alembic migrations, then 69 tests
 alembic upgrade head   # apply the schema migration to any database
 ```
 
 The test session reads the server address from `TEST_PG_HOST` / `TEST_PG_PORT`
-environment variables (defaults: the standard local defaults) — no host or
-port literal is written anywhere in the code.
+environment variables (defaults: `localhost` and `5433`) — no host or port
+literal pair is written anywhere in the code.
 
 ## Integration points (per ticket dependency notes)
 

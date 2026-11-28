@@ -37,7 +37,11 @@ from app.models import (  # noqa: E402
     PeriodStatus,
 )
 from app.services.course_state_service import Actor  # noqa: E402
-from app.state_machine import ROLE_MANAGER, ROLE_SPECIALIST  # noqa: E402
+from app.state_machine import (  # noqa: E402
+    ROLE_MANAGER,
+    ROLE_SPECIALIST,
+    status_write_context,
+)
 
 admin_engine = create_engine(BASE_DSN, isolation_level="AUTOCOMMIT")
 
@@ -119,14 +123,16 @@ def seed_course(
     period_status: PeriodStatus | None = None,
     registrations: int = 0,
 ) -> uuid.UUID:
-    course = Course(
-        title=title,
-        category=category,
-        introduction=introduction,
-        status=status,
-        submitted_by=submitted_by,
-        created_by=SPECIALIST_ID,
-    )
+    # 造数走 status_write_context（fixture 专用通道；生产代码只能经 CourseStateService）
+    with status_write_context():
+        course = Course(
+            title=title,
+            category=category,
+            introduction=introduction,
+            status=status,
+            submitted_by=submitted_by,
+            created_by=SPECIALIST_ID,
+        )
     db_session.add(course)
     db_session.flush()
     if with_lecturer:
@@ -171,6 +177,13 @@ def post_transition(client, course_id: uuid.UUID, actor: Actor, **body) -> objec
         f"/api/admin/academy/courses/{course_id}/transitions",
         json=body,
         headers=auth(actor),
+    )
+
+
+def patch_content(client, course_id: uuid.UUID, payload: dict) -> object:
+    return client.patch(
+        f"/api/admin/academy/courses/{course_id}/content",
+        json=payload,
     )
 
 

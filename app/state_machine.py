@@ -4,6 +4,8 @@ The table drives both the runtime service and the exhaustive illegal-transition
 tests, so a new legal edge cannot exist untested (see tests/test_illegal_transitions.py).
 """
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Callable
 
@@ -42,6 +44,8 @@ ALL_ACTIONS = (
 )
 
 EVENT_COURSE_STATUS_CHANGED = "academy.course.status_changed"
+
+REGISTRATION_STATUS_ACTIVE = "已报名"  # 报名计数口径常量（唯一字面量来源）
 
 
 @dataclass(frozen=True)
@@ -92,3 +96,28 @@ def published_editable_fields() -> frozenset[str]:
 
 # 供类型标注/扩展使用（守卫签名一致性由测试锁定）
 GuardFn = Callable[..., None]
+
+
+# ---------- 单写者机制（订单范围句：所有状态变化只能经 CourseStateService 完成） ----------
+
+_STATUS_WRITE_ALLOWED: ContextVar[bool] = ContextVar("course_status_write_allowed", default=False)
+
+
+class StatusWriteOutsideServiceError(RuntimeError):
+    """绕过 CourseStateService 直接写课程状态（代码级单写者闸）。"""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "course status must only be written through CourseStateService.transition()"
+        )
+
+
+@contextmanager
+def status_write_context():
+    """仅供 CourseStateService.transition() 与测试造数（fixture/seed）打开；
+    生产代码中唯一合法的调用方是服务本身。"""
+    token = _STATUS_WRITE_ALLOWED.set(True)
+    try:
+        yield
+    finally:
+        _STATUS_WRITE_ALLOWED.reset(token)

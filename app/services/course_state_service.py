@@ -30,11 +30,13 @@ from app.state_machine import (
     ACTION_REJECT,
     ACTION_SUBMIT,
     EVENT_COURSE_STATUS_CHANGED,
+    REGISTRATION_STATUS_ACTIVE,
     ROLE_MANAGER,
     STATUS_ARCHIVED,
     find_transition,
     actor_has_role,
     published_editable_fields,
+    status_write_context,
 )
 
 
@@ -158,7 +160,9 @@ class CourseStateService:
             affected = self._guard_offline_confirm(course, confirm)
 
         to_status = t.to_status
-        course.status = CourseStatus(to_status)
+        # 单写者：状态写入仅在服务上下文内合法（其余代码写 status 会抛错）
+        with status_write_context():
+            course.status = CourseStatus(to_status)
         if action == ACTION_SUBMIT:
             course.submitted_by = actor.id
 
@@ -185,6 +189,42 @@ class CourseStateService:
         if locked:
             raise ContentLockedError(locked)
 
+    def update_content(self, course_id: uuid.UUID, payload: dict) -> Course:
+        """内容编辑的唯一入口：published 内容锁在此执行（订单范围句）。
+        payload 键：title / category / introduction / sort_weight / lecturer_names（可任选）。"""
+        course = self._load_course(course_id)
+        external_fields: list[str] = []
+        if payload.get("title") is not None:
+            external_fields.append("title")
+        if payload.get("category") is not None:
+            external_fields.append("category")
+        if payload.get("introduction") is not None:
+            external_fields.append("introduction")
+        if payload.get("lecturer_names") is not None:
+            external_fields.append("lecturers")
+        self.assert_content_editable(course, external_fields)
+
+        if payload.get("title") is not None:
+            course.title = payload["title"]
+        if payload.get("category") is not None:
+            course.category = payload["category"]
+        if payload.get("introduction") is not None:
+            course.introduction = payload["introduction"]
+        if payload.get("sort_weight") is not None:
+            course.sort_weight = payload["sort_weight"]
+        if payload.get("lecturer_names") is not None:
+            for lec in self._session.scalars(
+                select(CourseLecturer).where(
+                    CourseLecturer.course_id == course.id,
+                    CourseLecturer.deleted_at.is_(None),
+                )
+            ).all():
+                lec.deleted_at = datetime.now(timezone.utc)  # 软删除旧讲师
+            for name in payload["lecturer_names"]:
+                self._session.add(CourseLecturer(course_id=course.id, name=name))
+        self._session.commit()
+        return course
+
     # ---------- 内部 ----------
 
     def _load_course(self, course_id: uuid.UUID) -> Course:
@@ -205,12 +245,18 @@ class CourseStateService:
         if not course.introduction or not course.introduction.strip():
             missing.append("introduction")
         lecturers = self._session.scalars(
-            select(CourseLecturer).where(CourseLecturer.course_id == course.id)
+            select(CourseLecturer).where(
+                CourseLecturer.course_id == course.id,
+                CourseLecturer.deleted_at.is_(None),
+            )
         ).all()
         if len(lecturers) < 1:
             missing.append("lecturer")
         periods = self._session.scalars(
-            select(CoursePeriod).where(CoursePeriod.course_id == course.id)
+            select(CoursePeriod).where(
+                CoursePeriod.course_id == course.id,
+                CoursePeriod.deleted_at.is_(None),
+            )
         ).all()
         if len(periods) < 1:
             missing.append("course_period")
@@ -235,7 +281,8 @@ class CourseStateService:
                 .where(
                     CourseRegistration.course_id == course_id,
                     CoursePeriod.status == PeriodStatus.enrolling,
-                    CourseRegistration.status == "已报名",
+                    CourseRegistration.status == REGISTRATION_STATUS_ACTIVE,
+                    CourseRegistration.deleted_at.is_(None),
                 )
             ).one()
         )
