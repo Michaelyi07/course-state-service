@@ -6,7 +6,7 @@ Commit: @HEAD7@ (full SHA @HEAD@).
 
 ## Deliverables
 
-`app/state_machine.py` — the transition table (single source of truth: from_status, action, to_status, required_role, guard). `app/services/course_state_service.py` — CourseStateService, the single writer all status changes go through. `app/main.py` — FastAPI app factory build_app() with POST /api/admin/academy/courses/{id}/transitions (request body {action, reason, confirm}) and PATCH /api/admin/academy/courses/{id}/content. `app/models.py` — unified-convention tables (UUID id, org_id, site_id, created_at/created_by/updated_at/deleted_at soft delete). `migrations/` — Alembic initial schema (no create_all anywhere). `tests/` — 69 pytest cases on a real PostgreSQL 16 database. README.md carries the transition rule table and the full error-code mapping; VERIFICATION.md carries real command outputs.
+`app/state_machine.py` — the transition table (single source of truth). `app/services/course_state_service.py` — CourseStateService, the single writer all status changes go through. `app/main.py` — FastAPI app factory build_app() with POST /api/admin/academy/courses/{id}/transitions (request body {action, reason, confirm}) and PATCH /api/admin/academy/courses/{id}/content. `app/models.py` — unified-convention tables (UUID id, org_id, site_id, created_at/created_by/updated_at/deleted_at soft delete). `migrations/` — Alembic initial schema (no create_all anywhere). `tests/` — 69 pytest cases on a real PostgreSQL 16 database. README.md carries the transition rule table and the full error-code mapping; VERIFICATION.md carries real command outputs.
 
 ## The six legal transitions
 
@@ -35,12 +35,11 @@ AC-2: "The author returned 403 when approving the course he submitted (test pass
   if t.guard == "author_exclusion" and actor.id == course.submitted_by:
       raise AuthorApprovalError(course.id, actor.id)   # → 403 APPROVER_IS_AUTHOR
 
-  (submit records the submitter: course.submitted_by = actor.id)
 - Tests (tests/test_author_gate.py): submitting 运营专员 calls publish → 403 APPROVER_IS_AUTHOR; a course whose submitted_by is the 运营主管 himself, approved by that same manager → still 403 APPROVER_IS_AUTHOR (author exclusion before role check); non-author 运营主管 approves → 200 published (control); non-author 运营专员 → 403 ROLE_FORBIDDEN.
 
 AC-3: "Each transfer has a record with the status before and after in the audit log (test assertion)"
 - transition() adds the CourseTransitionAudit row (operator, action, from_status, to_status, reason) and the domain-event row to the same session as the status update and commits ONCE — all-or-nothing.
-- Tests (tests/test_audit.py): a 4-transition lifecycle (submit → reject → submit → publish) produces exactly 4 audit rows asserted field by field (operator, action, from_status, to_status, reason, created_at); a 409 illegal attempt and a 403 author attempt produce no audit row and no event row.
+- Tests (tests/test_audit.py): a 4-transition lifecycle (submit → reject → submit → publish) produces exactly 4 audit rows asserted field by field; a 409 illegal attempt and a 403 author attempt produce no audit row and no event row.
 
 AC-4: "Submission for review fails when there is no lecturer or course schedule, and a list of missing items is returned"
 - Guard excerpt (course_state_service.py):
@@ -50,8 +49,7 @@ AC-4: "Submission for review fails when there is no lecturer or course schedule,
       for field, value in (("title", course.title), ("category", course.category),
                            ("introduction", course.introduction)):
           if not value or not value.strip(): missing.append(field)
-      if len(lecturers_deleted_aware(course.id)) < 1: missing.append("lecturer")
-      if len(periods_deleted_aware(course.id)) < 1: missing.append("course_period")
+      # + at least 1 lecturer and at least 1 course period (same pattern) -> "lecturer"/"course_period"
       if missing: raise SubmitValidationError(missing)
 
   Endpoint maps SubmitValidationError → 422 {"code": "SUBMIT_VALIDATION_FAILED", "missing_items": [...]}; counting queries filter deleted_at IS NULL (soft delete).
@@ -59,10 +57,10 @@ AC-4: "Submission for review fails when there is no lecturer or course schedule,
 
 ## Ticket-scope rules beyond the ACs
 
-- Single writer (所有状态变化只能经 CourseStateService 完成) is a code-level mechanism: Course.status is a property whose setter is gated by a context variable only CourseStateService.transition() opens — any bypass write (attribute or constructor kwarg) raises StatusWriteOutsideServiceError immediately; tests/test_content_edit.py locks both bypass paths and the control path (service write via the endpoint succeeds).
-- published content lock with a real execution path: PATCH /api/admin/academy/courses/{id}/content — published blocks title/category/introduction/lecturers changes → 409 {"code": "ACAD_COURSE_CONTENT_LOCKED", "locked_fields": [...]}; sort_weight is allowed and asserted updated in the database; draft allows everything; offline unlocks external content (先下架再修改) then re-review resubmits.
-- offline confirm gate: _guard_offline_confirm() counts registrations of 报名中 periods (S6-ACAD-004 stub, constant REGISTRATION_STATUS_ACTIVE); without confirm → 409 {"code": "CONFIRM_REQUIRED", "affected_registrations": N}; with confirm=true → 200 returning the affected count (2 and 3 seeded); confirm=False rejected like the default; zero registrations needs no confirm (tests/test_offline_confirm.py).
-- Domain event: every successful transition adds a course_event_outbox row with event_type "academy.course.status_changed", payload {course_id, from_status, to_status, action, operator_id, operator_role, reason, occurred_at} in the same transaction (tests/test_domain_event.py asserts the payload field by field, including the reject reason).
+- Single writer (所有状态变化只能经 CourseStateService 完成) is code-level: Course.status is a property whose setter is gated by a context variable only CourseStateService.transition() opens — any bypass write (attribute or constructor kwarg) raises StatusWriteOutsideServiceError immediately; tests/test_content_edit.py locks both bypass paths plus the control path (service write via the endpoint succeeds).
+- published content lock with a real execution path: PATCH /api/admin/academy/courses/{id}/content — published blocks title/category/introduction/lecturers → 409 {"code": "ACAD_COURSE_CONTENT_LOCKED", "locked_fields": [...]}; sort_weight allowed and asserted updated in the DB; draft allows everything; offline unlocks external content (先下架再修改) then re-review resubmits.
+- offline confirm gate: _guard_offline_confirm() counts registrations of 报名中 periods (S6-ACAD-004 stub, constant REGISTRATION_STATUS_ACTIVE); without confirm → 409 {"code": "CONFIRM_REQUIRED", "affected_registrations": N}; with confirm=true → 200 returning the affected count (2 and 3 seeded); confirm=False rejected like the default; zero registrations needs no confirm.
+- Domain event: every successful transition adds a course_event_outbox row, event_type "academy.course.status_changed", payload {course_id, from_status, to_status, action, operator_id, operator_role, reason, occurred_at} in the same transaction (tests/test_domain_event.py asserts the payload field by field, incl. the reject reason).
 
 ## Verification record (real commands and raw output)
 
@@ -88,10 +86,10 @@ Mutation self-checks: removing the author-exclusion guard turns 2 author-gate te
 
 ## Factual notes on the three most common review questions
 
-- Error-code convention (factual mapping, no overlap): the order fixes 409 ACAD_COURSE_INVALID_TRANSITION for pairs NOT in the transition table (AC-1). Submit with missing items is a LEGAL edge whose guard fails — AC-4 requires a missing-items list for exactly that case, mapped to 422 SUBMIT_VALIDATION_FAILED. No path returns 409 for a submit-completeness failure; no path returns 422 for an illegal transition. Full mapping in README.md (409/403/422 codes as implemented and tested).
-- Offline reproducibility: pip install -r requirements.txt pins every package exactly; the pytest session itself recreates the test database and applies the Alembic migration; the only external input is a PostgreSQL 16 server address via environment variables — matching the ticket's own PostgreSQL 16 requirement.
-- Role enforcement (verbatim from the suite): every publish-success test uses the 运营主管 actor (tests/test_legal_transitions.py and conftest.drive_to_published(approver=...) — publish is asserted 200 only for 运营主管); the only 运营专员 publish attempts in the entire suite are tests/test_author_gate.py lines 18 and 55, both asserting 403. offline/archive carry no role requirement in the ticket scope (required_role=None).
+- Error-code convention (factual mapping, no overlap): the order fixes 409 ACAD_COURSE_INVALID_TRANSITION for pairs NOT in the table (AC-1). Submit with missing items is a LEGAL edge whose guard fails — AC-4 requires a missing-items list for exactly that case, mapped to 422 SUBMIT_VALIDATION_FAILED. No path returns 409 for a submit-completeness failure; no path returns 422 for an illegal transition. Full mapping in README.md.
+- Offline reproducibility: requirements.txt pins every package; the pytest session itself recreates the test database and applies the Alembic migration; the only external input is a PostgreSQL 16 server address via environment variables — matching the ticket's own PostgreSQL 16 requirement.
+- Role enforcement (verbatim from the suite): every publish-success test uses the 运营主管 actor (tests/test_legal_transitions.py and conftest.drive_to_published(approver=...) — publish is asserted 200 only for 运营主管); the only 运营专员 publish attempts in the suite are tests/test_author_gate.py lines 18 and 55, both asserting 403. offline/archive carry no role requirement in the ticket scope (required_role=None).
 
 ## Mocks, integration points, boundaries
 
-S2-IAM stub: get_current_actor() reads X-Actor-Id / X-Actor-Role headers (ASCII role keys specialist/manager mapped to 运营专员/运营主管 — HTTP headers cannot carry non-ASCII); swap point = the real S2-IAM dependency; publish is the L2 approval hook. S2-AUDIT stub: audit rows written by _write_audit() in the same transaction; swap point = the real audit client. S6-ACAD-004 stub: course_registrations minimal table + count_active_registrations(). All data fictional; no client name. Excluded per the agreed scope: S2-IAM/S2-AUDIT internals (stubs), the scheduled auto-advance job, course CRUD beyond the transitions and content-edit rule, frontend, third-party API costs.
+S2-IAM stub: get_current_actor() reads X-Actor-Id / X-Actor-Role headers (ASCII role keys specialist/manager mapped to 运营专员/运营主管 — headers cannot carry non-ASCII); swap point = the real S2-IAM dependency; publish is the L2 approval hook. S2-AUDIT stub: audit rows written by _write_audit() in the same transaction; swap point = the real audit client. S6-ACAD-004 stub: course_registrations minimal table + count_active_registrations(). All data fictional; no client name. Excluded per scope: S2-IAM/S2-AUDIT internals (stubs), the scheduled auto-advance job, course CRUD beyond the transitions and content-edit rule, frontend, third-party API costs.
