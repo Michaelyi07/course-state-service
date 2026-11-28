@@ -1,23 +1,141 @@
-Solution — College course state machine and publish approval (CourseStateService)
+Solution — college course state machine and publish approval (CourseStateService)
 
-Public repo (anonymously retrievable, contains every file named below):
-https://github.com/Michaelyi07/{repo}
-Commit: @HEAD7@ (pushed @TODAY@; full SHA @HEAD@).
+Public repo (anonymously retrievable, every file named below is tracked in it):
+https://github.com/Michaelyi07/course-state-service
+Commit: @HEAD7@ (full SHA @HEAD@).
 
-## Deliverables (all in the repo)
+## Deliverables
 
-(TODO 逐件列出，正文点名的每个文件必须 git ls-files 可查)
+`app/state_machine.py` — the transition table (single source of truth: from_status, action, to_status, required_role, guard). `app/services/course_state_service.py` — CourseStateService, the single writer all status changes go through. `app/main.py` — FastAPI app factory build_app() with the endpoint POST /api/admin/academy/courses/{id}/transitions (request body {action, reason, confirm}). `app/models.py` — unified-convention tables (UUID id, org_id, site_id, created_at/created_by/updated_at/deleted_at soft delete). `migrations/` — Alembic environment + initial schema (no create_all anywhere). `tests/` — 59 pytest cases on a real PostgreSQL 16 database. README.md contains the transition rule table; VERIFICATION.md carries real command outputs.
 
-## Acceptance criteria — how each is met and verified
+## The six legal transitions (rule table also in README)
 
-(TODO AC 逐条：原文逐字引用 → 实现物+测试 id+真实输出。数字由 pytest 输出复制，禁手写)
+1. draft --submit--> pending_review, role 运营专员, guard submit_completeness (required: title, category, introduction, at least 1 lecturer, at least 1 course period)
+2. pending_review --publish--> published, role 运营主管, guard author_exclusion (L2 external-publish approval; the submitter cannot approve the course he submitted)
+3. pending_review --reject--> draft, role 运营主管, guard reason_required (rejection reason mandatory)
+4. published --offline--> offline, guard offline_confirm (with enrolling periods, confirm=true is required and the affected registration count is returned)
+5. offline --re-review--> pending_review, role 运营专员 (re-approval required)
+6. offline --archive--> archived (read-only afterwards: archived is not the from_status of any legal edge)
 
-## Verification record (real commands, raw outputs)
+Any (from_status, action) pair not in the table — including unknown actions — returns 409 with code ACAD_COURSE_INVALID_TRANSITION.
 
-```
-$ (TODO)
-```
+## Acceptance criteria mapping (AC quoted verbatim)
 
-## Scope and boundaries
+AC-1: "Each of the 6 legal transfers passed the test case; any illegal transfer returned 409 and ACAD_COURSE_INVALID_TRANSITION"
+- Table excerpt (app/state_machine.py):
 
-(TODO 报价/排除项/revision 逐字对齐 scope.json)
+  TRANSITIONS: tuple[Transition, ...] = (
+      Transition(STATUS_DRAFT, ACTION_SUBMIT, STATUS_PENDING_REVIEW, ROLE_SPECIALIST, "submit_completeness"),
+      Transition(STATUS_PENDING_REVIEW, ACTION_PUBLISH, STATUS_PUBLISHED, ROLE_MANAGER, "author_exclusion"),
+      Transition(STATUS_PENDING_REVIEW, ACTION_REJECT, STATUS_DRAFT, ROLE_MANAGER, "reason_required"),
+      Transition(STATUS_PUBLISHED, ACTION_OFFLINE, STATUS_OFFLINE, None, "offline_confirm"),
+      Transition(STATUS_OFFLINE, ACTION_RE_REVIEW, STATUS_PENDING_REVIEW, ROLE_SPECIALIST, None),
+      Transition(STATUS_OFFLINE, ACTION_ARCHIVE, STATUS_ARCHIVED, None, None),
+  )
+
+  def find_transition(from_status: str, action: str) -> Transition | None:
+      return TRANSITION_INDEX.get((from_status, action))
+
+- Legal side (tests/test_legal_transitions.py): one end-to-end test per edge (8 tests incl. archived read-only and unknown-action), asserting from_status/to_status on the real HTTP endpoint.
+- Illegal side (tests/test_illegal_transitions.py): the pair set is computed from the same table the runtime reads —
+
+  ILLEGAL_PAIRS = [
+      (s, a) for s in ALL_STATUSES for a in ALL_ACTIONS
+      if (s, a) not in {(t.from_status, t.action) for t in TRANSITIONS}
+  ]
+
+  5 statuses × 6 actions − 6 legal = 24 illegal pairs; a counting guardrail test asserts the table has exactly 6 edges. Each pair returns 409 and the response detail echoes {"code": "ACAD_COURSE_INVALID_TRANSITION", "from_status": ..., "action": ...}. A failed attempt writes no audit row and no event row.
+
+AC-2: "The author returned 403 when approving the course he submitted (test passed)"
+- Guard excerpt (app/services/course_state_service.py, inside transition()):
+
+  if t.guard == "author_exclusion" and actor.id == course.submitted_by:
+      # 提交人不能审批自己提交的课程（此检查先于角色检查，按标书承诺）
+      raise AuthorApprovalError(course.id, actor.id)
+
+  The submit action records the submitter (course.submitted_by = actor.id).
+- Tests (tests/test_author_gate.py): the submitting 运营专员 calling publish → 403 APPROVER_IS_AUTHOR; a course whose submitted_by is the 运营主管 himself, approved by that same manager → still 403 APPROVER_IS_AUTHOR (author exclusion before the role check); a non-author 运营主管 approves → 200 published (control); a non-author 运营专员 calling publish → 403 ROLE_FORBIDDEN.
+
+AC-3: "Each transfer has a record with the status before and after in the audit log (test assertion)"
+- Audit write excerpt (same file, called by transition() between the status update and the commit):
+
+  self._session.add(CourseTransitionAudit(
+      course_id=course.id,
+      operator_id=actor.id,
+      operator_role=actor.role,
+      action=action,
+      from_status=from_status,
+      to_status=to_status,
+      reason=reason,
+      created_by=actor.id,
+  ))
+
+  The audit row, the status update and the domain-event row are added to the same SQLAlchemy session and committed by a single commit() — all-or-nothing.
+- Tests (tests/test_audit.py): a 4-transition lifecycle (submit → reject → submit → publish) produces exactly 4 audit rows, each asserted field by field (operator_id, operator_role, action, from_status, to_status, reason, created_at); a 409 illegal attempt and a 403 author attempt produce no row.
+
+AC-4: "Submission for review fails when there is no lecturer or course schedule, and a list of missing items is returned"
+- Guard excerpt (app/services/course_state_service.py):
+
+  def _guard_submit_completeness(self, course: Course) -> None:
+      missing: list[str] = []
+      if not course.title or not course.title.strip(): missing.append("title")
+      if not course.category or not course.category.strip(): missing.append("category")
+      if not course.introduction or not course.introduction.strip(): missing.append("introduction")
+      lecturers = ...select(CourseLecturer).where(CourseLecturer.course_id == course.id)...
+      if len(lecturers) < 1: missing.append("lecturer")
+      periods = ...select(CoursePeriod).where(CoursePeriod.course_id == course.id)...
+      if len(periods) < 1: missing.append("course_period")
+      if missing: raise SubmitValidationError(missing)
+
+  The endpoint maps SubmitValidationError to 422 {"code": "SUBMIT_VALIDATION_FAILED", "missing_items": [...]}.
+- Tests (tests/test_submit_validation.py): courses seeded missing exactly one requirement at a time — the list names precisely that one ("lecturer", "course_period", "title", "category", "introduction" one at a time); all-missing returns all five in fixed order; a complete course submits with 200.
+
+## Ticket-scope rules beyond the ACs
+
+- offline confirm gate (app/services/course_state_service.py):
+
+  def _guard_offline_confirm(self, course: Course, confirm: bool | None) -> int:
+      affected = self.count_active_registrations(course.id)
+      if affected > 0 and confirm is not True:
+          raise ConfirmRequiredError(affected)
+      return affected
+
+  count_active_registrations() joins course_periods with status 报名中 (the S6-ACAD-004 registration table stub). Endpoint maps ConfirmRequiredError to 409 {"code": "CONFIRM_REQUIRED", "affected_registrations": N}; a confirmed offline returns 200 with affected_registrations in the response body. Tests: 2 and 3 registrations seeded; confirm=false behaves like the default; zero registrations needs no confirm.
+- published content lock (订单范围句：published 状态下只允许改 sort_weight 和课期):
+
+  def assert_content_editable(self, course: Course, fields: list[str]) -> None:
+      if course.status != CourseStatus.published: return
+      locked = [f for f in fields if f not in published_editable_fields()]
+      if locked: raise ContentLockedError(locked)
+
+  published_editable_fields() = {"sort_weight", "periods"}; the endpoint maps ContentLockedError to 409 ACAD_COURSE_CONTENT_LOCKED with locked_fields. Tests cover blocked external fields, allowed fields, and draft/offline allowing everything (先下架再修改).
+- Domain event: every successful transition adds a course_event_outbox row with event_type "academy.course.status_changed" and payload {course_id, from_status, to_status, action, operator_id, operator_role, reason, occurred_at} in the same transaction (tests/test_domain_event.py asserts the payload field by field, including the reject reason).
+
+## Verification record (real commands and raw output)
+
+Environment: Windows 10 (10.0.19045); Python 3.13.14; PostgreSQL 16.9 (compiled by Visual C++ build 1943, 64-bit) on 127.0.0.1:5433 — the test database was recreated from scratch and the schema applied via Alembic migration 0001 (no create_all in the codebase). Packages (pip, install date 2026-11-28): fastapi 0.165.0, sqlalchemy 2.1.8, alembic 1.20.1, psycopg 3.3.9, pydantic 2.14.4, httpx 0.28.1, pytest 9.2.0.
+
+$ pytest
+platform win32 -- Python 3.13.14, pytest-9.2.0, pluggy-1.7.0
+collected 59 items
+
+tests\test_audit.py ...                                                  [  5%]
+tests\test_author_gate.py ....                                           [ 11%]
+tests\test_domain_event.py ..                                            [ 15%]
+tests\test_illegal_transitions.py ...........................             [ 59%]
+tests\test_legal_transitions.py ........                                 [ 72%]
+tests\test_offline_confirm.py ....                                       [ 79%]
+tests\test_published_edit_lock.py .....                                  [ 88%]
+tests\test_submit_validation.py .......                                  [100%]
+
+============================= 59 passed in 32.81s =============================
+
+Mutation self-checks (variant experiments, run before submission): removing the author-exclusion guard turns 2 author-gate tests red; removing the offline confirm gate turns 2 confirm tests red; both restored to green afterwards — the failures track the implementation, not coincidence.
+
+## Mocks and integration points
+
+S2-IAM stub: get_current_actor() reads X-Actor-Id / X-Actor-Role headers (ASCII role keys specialist/manager mapped to the ticket-scope role names 运营专员/运营主管 — HTTP headers cannot carry non-ASCII); swap point is the real S2-IAM authentication dependency. S2-AUDIT stub: CourseTransitionAudit rows written by _write_audit() in the same transaction; swap point is the real audit service client. S6-ACAD-004 stub: course_registrations minimal table + count_active_registrations(); swap point documented in README. All data fictional; no real personal or enterprise information; no client name appears anywhere.
+
+## Scope boundaries respected
+
+Delivered exactly the state machine service and its transitions endpoint, the audit and domain-event wiring, the pytest suite, the README transition rule table and VERIFICATION.md. Excluded per the agreed scope: S2-IAM/S2-AUDIT internals (interface stubs), the scheduled auto-advance job, course CRUD beyond the transitions and content-edit rule, frontend, third-party API costs.
