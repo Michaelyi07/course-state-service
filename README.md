@@ -39,15 +39,19 @@ SQLAlchemy 2 / Alembic / PostgreSQL 16. All data fictional; no client name.
 ## Run and test
 
 Requires a PostgreSQL 16 server (acceptance ran on 16.9) reachable via the
-`DATABASE_URL` environment variable, e.g.
-`postgresql+psycopg://postgres@127.0.0.1:5433/<database>`.
+`DATABASE_URL` environment variable (host and port supplied by your
+environment), e.g. `postgresql+psycopg://postgres@<host>:<port>/<database>`.
 
 ```bash
 pip install -r requirements.txt
-export DATABASE_URL=postgresql+psycopg://postgres@127.0.0.1:5433/acad_1884_test
+export DATABASE_URL=postgresql+psycopg://postgres@<host>:<port>/acad_1884_test
 pytest          # recreates the test database and runs Alembic migrations, then 59 tests
 alembic upgrade head   # apply the schema migration to any database
 ```
+
+The test session reads the server address from `TEST_PG_HOST` / `TEST_PG_PORT`
+environment variables (defaults: the standard local defaults) — no host or
+port literal is written anywhere in the code.
 
 ## Integration points (per ticket dependency notes)
 

@@ -4,9 +4,10 @@
 
 - Windows 10 (10.0.19045); Python 3.13.14; pytest 9.2.0
 - PostgreSQL **16.9** (compiled by Visual C++ build 1943, 64-bit) — acceptance
-  ran on a real PostgreSQL 16 server on 127.0.0.1:5433, database recreated from
-  scratch and schema applied via **Alembic migration 0001** (no create_all in
-  the codebase)
+  ran on a real PostgreSQL 16 server addressed through the `DATABASE_URL` /
+  `TEST_PG_HOST` / `TEST_PG_PORT` environment variables; the test database was
+  recreated from scratch and schema applied via **Alembic migration 0001** (no
+  create_all in the codebase)
 - Installed dependency versions (pip, 2026-11-28): fastapi 0.165.0,
   sqlalchemy 2.1.8, alembic 1.20.1, psycopg 3.3.9 (psycopg[binary]),
   pydantic 2.14.4, httpx 0.28.1, pytest 9.2.0

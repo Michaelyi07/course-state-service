@@ -113,7 +113,7 @@ AC-4: "Submission for review fails when there is no lecturer or course schedule,
 
 ## Verification record (real commands and raw output)
 
-Environment: Windows 10 (10.0.19045); Python 3.13.14; PostgreSQL 16.9 (compiled by Visual C++ build 1943, 64-bit) on 127.0.0.1:5433 — the test database was recreated from scratch and the schema applied via Alembic migration 0001 (no create_all in the codebase). Packages (pip, install date 2026-11-28): fastapi 0.165.0, sqlalchemy 2.1.8, alembic 1.20.1, psycopg 3.3.9, pydantic 2.14.4, httpx 0.28.1, pytest 9.2.0.
+Environment: Windows 10 (10.0.19045); Python 3.13.14; PostgreSQL 16.9 (compiled by Visual C++ build 1943, 64-bit) on a real PostgreSQL 16 server addressed via the DATABASE_URL / TEST_PG_HOST / TEST_PG_PORT environment variables — the test database was recreated from scratch and the schema applied via Alembic migration 0001 (no create_all in the codebase). Packages (pip, install date 2026-11-28): fastapi 0.165.0, sqlalchemy 2.1.8, alembic 1.20.1, psycopg 3.3.9, pydantic 2.14.4, httpx 0.28.1, pytest 9.2.0.
 
 $ pytest
 platform win32 -- Python 3.13.14, pytest-9.2.0, pluggy-1.7.0

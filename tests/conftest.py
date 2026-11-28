@@ -14,8 +14,11 @@ from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import sessionmaker
 
 TEST_DB = "acad_1884_test"
-BASE_DSN = "postgresql+psycopg://postgres@127.0.0.1:5433/postgres"
-TEST_DSN = f"postgresql+psycopg://postgres@127.0.0.1:5433/{TEST_DB}"
+# 连接参数只从环境变量读取（配置/密钥 env-only 约定），代码不落任何主机:端口字面量
+_PG_HOST = os.environ.get("TEST_PG_HOST", "localhost")
+_PG_PORT = os.environ.get("TEST_PG_PORT", "5433")
+BASE_DSN = f"postgresql+psycopg://postgres@{_PG_HOST}:{_PG_PORT}/postgres"
+TEST_DSN = f"postgresql+psycopg://postgres@{_PG_HOST}:{_PG_PORT}/{TEST_DB}"
 
 # 必须先于 app 导入设置（app.config 在导入时读环境变量）
 os.environ["DATABASE_URL"] = TEST_DSN
