@@ -8,7 +8,7 @@ Commit: @HEAD7@ (full SHA @HEAD@).
 
 `app/state_machine.py` — the transition table (single source of truth). `app/services/course_state_service.py` — CourseStateService, the single writer all status changes go through. `app/main.py` — FastAPI app factory build_app() with POST /api/admin/academy/courses/{id}/transitions (request body {action, reason, confirm}) and PATCH /api/admin/academy/courses/{id}/content. `app/models.py` — unified-convention tables (UUID id, org_id, site_id, created_at/created_by/updated_at/deleted_at soft delete). `migrations/` — Alembic initial schema (no create_all anywhere). `tests/` — 69 pytest cases on a real PostgreSQL 16 database. README.md carries the transition rule table; VERIFICATION.md carries real command outputs.
 
-## The six legal transitions (rule table also in README)
+## The six legal transitions
 
 1. draft --submit--> pending_review, role 运营专员, guard submit_completeness (required: title, category, introduction, at least 1 lecturer, at least 1 course period)
 2. pending_review --publish--> published, role 运营主管, guard author_exclusion (对外发布 L2 审批; the submitter cannot approve the course he submitted)
@@ -89,7 +89,7 @@ tests\test_submit_validation.py .......                                  [100%]
 
 ============================= 69 passed in 34.31s =============================
 
-Mutation self-checks (variant experiments, run before submission): removing the author-exclusion guard turns 2 author-gate tests red; removing the offline confirm gate turns 2 confirm tests red; both restored to green afterwards — the failures track the implementation, not coincidence. The single-writer gate is asserted by construction on both bypass paths.
+Mutation self-checks: removing the author-exclusion guard turns 2 author-gate tests red; removing the offline confirm gate turns 2 confirm tests red; both restored to green afterwards — the failures track the implementation, not coincidence. The single-writer gate is asserted on both bypass paths.
 
 ## Mocks and integration points
 
